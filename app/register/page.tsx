@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import type { FormEvent } from 'react';
+import type { CSSProperties, FormEvent } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import './register.css';
@@ -31,6 +31,33 @@ type PasswordFieldProps = {
   show: boolean;
   onToggle: () => void;
 };
+
+// ---------- Girte hue patte (home page jaisa) ----------
+// Math.random nahi: server aur client par hamesha same values aati hain
+const LEAVES = Array.from({ length: 22 }, (_, i) => ({
+  left: (i * 47) % 100,
+  size: 16 + ((i * 7) % 22),
+  duration: 12 + ((i * 5) % 10),
+  delay: -((i * 3) % 18),
+  drift: (i % 2 === 0 ? 1 : -1) * (30 + ((i * 13) % 70)),
+  tone: i % 3,
+}));
+
+// ---------- Footer (home page jaisa) ----------
+// Explore ke links '/#...' hain taake is page se home ke sections khulen
+const FOOTER_EXPLORE = [
+  { label: 'Home', href: '/' },
+  { label: 'How It Works', href: '/#how-it-works' },
+  { label: 'Features', href: '/#features' },
+  { label: 'Who It Serves', href: '/#roles' },
+];
+const FOOTER_ACCESS = [
+  { label: 'Staff Login', href: '/login' },
+  { label: 'Admin Registration', href: '/register' },
+  { label: 'Report Waste', href: '/report' },
+  { label: 'Track a Report', href: '/track' },
+];
+const FOOTER_TECH = ['Next.js', 'Supabase', 'Cloudinary', 'OpenStreetMap', 'Python & scikit-learn'];
 
 function TextField({ id, label, value, onChange, placeholder, autoComplete }: TextFieldProps) {
   return (
@@ -116,19 +143,76 @@ export default function RegisterPage() {
   const [confirm, setConfirm] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
 
-  // Simple page: koi backend/Supabase nahi. Register dabane par seedha /login khulta hai.
-  function handleRegister(e: FormEvent<HTMLFormElement>) {
+  async function handleRegister(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    setError('');
+
+    if (!fullName.trim() || !email.trim() || !password || !confirm) {
+      setError('All fields are required');
+      return;
+    }
+    if (password.length < 8) {
+      setError('Password must be at least 8 characters');
+      return;
+    }
+    if (password !== confirm) {
+      setError('Passwords do not match');
+      return;
+    }
+
     setLoading(true);
-    router.push('/login');
+    try {
+      const res = await fetch('/api/auth/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: fullName,
+          email,
+          password,
+          confirmPassword: confirm,
+        }),
+      });
+      const data = await res.json();
+
+      if (!res.ok) {
+        setError(data.error ?? 'Registration failed');
+        setLoading(false);
+        return;
+      }
+
+      router.push('/login');
+    } catch {
+      setError('Something went wrong. Please try again.');
+      setLoading(false);
+    }
   }
 
   return (
     <div className="eco-root">
+      {/* ---------- Girte hue patte (background) ---------- */}
+      <div className="eco-leaves" aria-hidden="true">
+        {LEAVES.map((l, i) => (
+          <span
+            key={i}
+            className={`eco-leaf eco-tone${l.tone}`}
+            style={
+              {
+                '--left': `${l.left}%`,
+                '--size': `${l.size}px`,
+                '--dur': `${l.duration}s`,
+                '--delay': `${l.delay}s`,
+                '--drift': `${l.drift}px`,
+              } as CSSProperties
+            }
+          />
+        ))}
+      </div>
+
       {/* ---------- Top header: logo + title ---------- */}
       <header className="eco-header">
-        <img className="eco-logo" src="/logo.jpeg" width="52" height="52" alt="EcoSustain Campus logo" />
+        <img className="eco-logo" src="/logo.png" width="52" height="52" alt="EcoSustain Campus logo" />
         <div className="eco-brand">
           <span className="eco-brand-top">AI-Driven</span>
           <span className="eco-brand-name">EcoSustain Campus</span>
@@ -208,6 +292,11 @@ export default function RegisterPage() {
                 show={showPassword}
                 onToggle={() => setShowPassword((v) => !v)}
               />
+              {error && (
+                <p role="alert" style={{ color: '#B3261E', fontSize: '14px', margin: '0 0 8px' }}>
+                  {error}
+                </p>
+              )}
               <button type="submit" className="eco-submit" disabled={loading}>
                 {loading ? 'Creating account…' : 'Create admin account'}
               </button>
@@ -219,6 +308,51 @@ export default function RegisterPage() {
           </div>
         </section>
       </main>
+
+      {/* ---------- Footer (home page jaisa) ---------- */}
+      <footer className="eco-footer">
+        <div className="eco-footer-inner">
+          <div className="eco-footer-brand">
+            <div className="eco-footer-logo-row">
+              <img className="eco-footer-logo" src="/logo.png" width="48" height="48" alt="EcoSustain Campus logo" />
+              <span className="eco-footer-brand-name">AI-Driven EcoSustain Campus</span>
+            </div>
+            <p>An AI-driven platform for organised, traceable and sustainable campus waste management.</p>
+          </div>
+
+          <div className="eco-footer-col">
+            <h4>Explore</h4>
+            <ul>
+              {FOOTER_EXPLORE.map((l) => (
+                <li key={l.label}><Link href={l.href}>{l.label}</Link></li>
+              ))}
+            </ul>
+          </div>
+
+          <div className="eco-footer-col">
+            <h4>Access</h4>
+            <ul>
+              {FOOTER_ACCESS.map((l) => (
+                <li key={l.label}><Link href={l.href}>{l.label}</Link></li>
+              ))}
+            </ul>
+          </div>
+
+          <div className="eco-footer-col">
+            <h4>Built With</h4>
+            <ul>
+              {FOOTER_TECH.map((t) => (
+                <li key={t}><span>{t}</span></li>
+              ))}
+            </ul>
+          </div>
+        </div>
+
+        <div className="eco-footer-bottom">
+          <span>© {new Date().getFullYear()} EcoSustain Campus. All rights reserved.</span>
+          <span>Smart · Traceable · Sustainable</span>
+        </div>
+      </footer>
     </div>
   );
 }

@@ -3,16 +3,20 @@
 // Path: app/login/page.js
 // 3 roles login karte hain: Admin, Sweeper, Waste In-Charge.
 // Registration sirf Admin ke liye hai. Sweeper/In-Charge ke accounts Admin banata hai.
-// Screens: Sign in, Forgot password, Check email, New password, Done.
+// Screens: Sign in, Forgot (email), OTP verify, New password, Done.
+// Forgot password (sirf Admin) 2FA flow:
+//   1) Email dalo  -> POST /api/auth/forgot/send-otp   (OTP email par jata hai)
+//   2) OTP dalo    -> POST /api/auth/forgot/verify-otp (resetToken milta hai)
+//   3) Naya password + resetToken -> POST /api/auth/reset-password
 
-import { useEffect, useState } from 'react';
-import { useRouter } from 'next/navigation';
+import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import '../auth-layout.css';
 
-// Abhi false hai (demo mode: koi bhi valid email + 8 character password se aage jata hai).
-// Jab backend (/api/auth/...) bana lein, to true kar dein.
-const USE_BACKEND = false;
+// Login backend (/api/auth/login) on hai.
+const USE_LOGIN_BACKEND = true;
+const OTP_LENGTH = 6;
+const RESEND_SECONDS = 60;
 
 const ROLES = [
   { id: 'admin', label: 'Admin' },
@@ -21,7 +25,7 @@ const ROLES = [
 ];
 
 const ROLE_INFO = {
-      admin: {
+  admin: {
     badge: 'Admin console',
     lead: 'Access the EcoSustain control room to manage collection, sorting and sustainability reports.',
     button: 'Sign in to console',
@@ -43,6 +47,49 @@ const ROLE_INFO = {
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const validEmail = (v) => /^\S+@\S+\.\S+$/.test(v);
+
+// ---------- GIRTE HUE PATTE (home page jaisa) ----------
+// Math.random nahi: server aur client par hamesha same values aati hain
+const LEAVES = Array.from({ length: 22 }, (_, i) => ({
+  left: (i * 47) % 100,
+  size: 16 + ((i * 7) % 22),
+  duration: 12 + ((i * 5) % 10),
+  delay: -((i * 3) % 18),
+  drift: (i % 2 === 0 ? 1 : -1) * (30 + ((i * 13) % 70)),
+  tone: i % 3,
+}));
+
+// ---------- FOOTER (home page jaisa) ----------
+// Explore ke links '/#...' hain taake login page se home ke sections khulen
+const FOOTER_EXPLORE = [
+  { label: 'Home', href: '/' },
+  { label: 'How It Works', href: '/#how-it-works' },
+  { label: 'Features', href: '/#features' },
+  { label: 'Who It Serves', href: '/#roles' },
+];
+const FOOTER_ACCESS = [
+  { label: 'Staff Login', href: '/login' },
+  { label: 'Admin Registration', href: '/register' },
+  { label: 'Report Waste', href: '/report' },
+  { label: 'Track a Report', href: '/track' },
+];
+const FOOTER_TECH = ['Next.js', 'Supabase', 'Cloudinary', 'OpenStreetMap', 'Python & scikit-learn'];
+
+// API helper: JSON bhejta hai, error aaye to message ke saath throw karta hai.
+async function postJSON(url, body) {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const text = await res.text();
+  let data = {};
+  try { data = JSON.parse(text); } catch {}
+  if (!res.ok) {
+    throw new Error(data.error || `HTTP ${res.status}: ${text.slice(0, 120)}`);
+  }
+  return data;
+}
 
 function EmailField({ value, onChange }) {
   return (
@@ -105,46 +152,48 @@ function PasswordField({ id, label, value, onChange, autoComplete, placeholder, 
 }
 
 export default function LoginPage() {
-  const router = useRouter();
-  const [view, setView] = useState('signin'); // signin | forgot | sent | reset | done
+  const [view, setView] = useState('signin'); // signin | forgot | otp | newpass | done
   const [role, setRole] = useState('admin'); // admin | sweeper | incharge
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [otp, setOtp] = useState('');
+  const [resetToken, setResetToken] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirm, setConfirm] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-  const [token, setToken] = useState('');
   const [error, setError] = useState('');
+  const [info, setInfo] = useState('');
   const [loading, setLoading] = useState(false);
-  const [resendIn, setResendIn] = useState(0);
+  const [cooldown, setCooldown] = useState(0);
 
-  const info = ROLE_INFO[role];
+  const roleInfo = ROLE_INFO[role];
 
-  // Email ke link (/login?token=...) se aaye to seedha "new password" screen dikhao
+  // Resend cooldown: har second 1 kam hota hai
   useEffect(() => {
-    const t = new URLSearchParams(window.location.search).get('token');
-    if (t) {
-      setToken(t);
-      setView('reset');
-    }
-  }, []);
+    if (cooldown <= 0) return;
+    const t = setTimeout(() => setCooldown((c) => c - 1), 1000);
+    return () => clearTimeout(t);
+  }, [cooldown]);
 
-  // Resend ka 30 second ka countdown
-  useEffect(() => {
-    if (resendIn <= 0) return;
-    const id = setTimeout(() => setResendIn((n) => n - 1), 1000);
-    return () => clearTimeout(id);
-  }, [resendIn]);
-
-  function go(next) {
+   function go(next) {   //Screen badalta hai, error/info saaf karta hai, password chhupa deta hai
     setError('');
+    setInfo('');
     setShowPassword(false);
     setView(next);
   }
 
-  function pickRole(next) {
+  function pickRole(next) {   //tab badalta ha 
     setRole(next);
     setError('');
+  }
+
+  // Forgot flow ka saara data saaf karo
+  function resetForgotState() {
+    setOtp('');
+    setResetToken('');
+    setNewPassword('');
+    setConfirm('');
+    setCooldown(0);
   }
 
   // ---------- 1) Sign in ----------
@@ -156,23 +205,14 @@ export default function LoginPage() {
 
     setLoading(true);
     try {
-                  if (!USE_BACKEND) {
+      if (!USE_LOGIN_BACKEND) {
         await wait(600);
-        window.location.href = info.home;
+        window.location.href = roleInfo.home;
         return;
       }
-      // Backend ko role bhi bhejte hain, lekin asal role DATABASE se check hona chahiye,
-      // taake sweeper "Admin" tab chun kar admin na ban sake.
-      const res = await fetch('/api/auth/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password, role }),
-      });
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        throw new Error(data.message || 'Invalid email or password.');
-      }
-      router.push(info.home);
+      const data = await postJSON('/api/auth/login', { email, password, role });
+      const home = ROLE_INFO[data.role]?.home || roleInfo.home;
+      window.location.href = home;
     } catch (err) {
       setError(err.message || 'Something went wrong. Please try again.');
     } finally {
@@ -180,41 +220,51 @@ export default function LoginPage() {
     }
   }
 
-  // ---------- 2) Forgot password: reset link bhejna ----------
-  async function sendResetLink() {
-    if (USE_BACKEND) {
-      const res = await fetch('/api/auth/forgot-password', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, role }),
-      });
-      if (!res.ok) throw new Error('Could not send the reset link. Please try again.');
-    } else {
-      await wait(800);
-    }
-    setResendIn(30);
-  }
-
-  async function handleForgot(e) {
-    e.preventDefault();
+  // ---------- 2) Forgot: email dalo, OTP bhejo ----------
+  // Resend button bhi yehi function use karta hai.
+  async function sendOtp() {
     setError('');
+    setInfo('');
     if (!validEmail(email)) return setError('Please enter a valid work email.');
+
     setLoading(true);
     try {
-      await sendResetLink();
-      setView('sent');
+      await postJSON('/api/auth/forgot/send-otp', { email });
+      setOtp('');
+      setCooldown(RESEND_SECONDS);
+      setInfo('If this email is registered, a code has been sent.');
+      setShowPassword(false);
+      setView('otp');
     } catch (err) {
       setError(err.message || 'Something went wrong. Please try again.');
     } finally {
       setLoading(false);
     }
+  }
+
+  function handleSendOtp(e) {
+    e.preventDefault();
+    sendOtp();
   }
 
   async function handleResend() {
+    if (cooldown > 0 || loading) return;
+    await sendOtp();
+  }
+
+  // ---------- 3) OTP verify ----------
+  async function handleVerifyOtp(e) {
+    e.preventDefault();
     setError('');
+    setInfo('');
+    if (otp.length !== OTP_LENGTH) return setError(`Enter the ${OTP_LENGTH}-digit code.`);
+
     setLoading(true);
     try {
-      await sendResetLink();
+      const data = await postJSON('/api/auth/forgot/verify-otp', { email, otp });
+      if (!data.resetToken) throw new Error('Verification failed. Please try again.');
+      setResetToken(data.resetToken);
+      go('newpass');
     } catch (err) {
       setError(err.message || 'Something went wrong. Please try again.');
     } finally {
@@ -222,7 +272,7 @@ export default function LoginPage() {
     }
   }
 
-  // ---------- 3) Naya password set karna ----------
+  // ---------- 4) Naya password (resetToken ke saath) ----------
   async function handleReset(e) {
     e.preventDefault();
     setError('');
@@ -231,20 +281,12 @@ export default function LoginPage() {
 
     setLoading(true);
     try {
-      if (USE_BACKEND) {
-        const res = await fetch('/api/auth/reset-password', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ token, password: newPassword }),
-        });
-        if (!res.ok) throw new Error('This reset link is invalid or has expired. Please request a new one.');
-      } else {
-        await wait(800);
-      }
-      window.history.replaceState(null, '', '/login'); // URL se token hata do
-      setToken('');
-      setNewPassword('');
-      setConfirm('');
+      await postJSON('/api/auth/reset-password', {
+        email,
+        resetToken,
+        password: newPassword,
+      });
+      resetForgotState();
       setPassword('');
       setView('done');
     } catch (err) {
@@ -256,9 +298,26 @@ export default function LoginPage() {
 
   return (
     <div className="eco-root">
+      {/* ---------- Girte hue patte (background) ---------- */}
+      <div className="eco-leaves" aria-hidden="true">
+        {LEAVES.map((l, i) => (
+          <span
+            key={i}
+            className={`eco-leaf eco-tone${l.tone}`}
+            style={{
+              '--left': `${l.left}%`,
+              '--size': `${l.size}px`,
+              '--dur': `${l.duration}s`,
+              '--delay': `${l.delay}s`,
+              '--drift': `${l.drift}px`,
+            }}
+          />
+        ))}
+      </div>
+
       {/* ---------- Top header: logo + title ---------- */}
       <header className="eco-header">
-        <img className="eco-logo" src="/logo.jpeg" width="52" height="52" alt="EcoSustain Campus logo" />
+        <img className="eco-logo" src="/logo.png" width="52" height="52" alt="EcoSustain Campus logo" />
         <div className="eco-brand">
           <span className="eco-brand-top">AI-Driven</span>
           <span className="eco-brand-name">EcoSustain Campus</span>
@@ -323,10 +382,10 @@ export default function LoginPage() {
                   <path d="M12 3l8 3v6c0 4.5-3.4 8-8 9-4.6-1-8-4.5-8-9V6l8-3z" />
                   <path d="M9 12l2 2 4-4" />
                 </svg>
-                {info.badge}
+                {roleInfo.badge}
               </span>
               <h1 className="eco-title">Sign in</h1>
-              <p className="eco-lead">{info.lead}</p>
+              <p className="eco-lead">{roleInfo.lead}</p>
 
               <form onSubmit={handleSignIn} noValidate className="eco-form">
                 <EmailField value={email} onChange={setEmail} />
@@ -339,11 +398,17 @@ export default function LoginPage() {
                   placeholder="Enter your password"
                   show={showPassword}
                   onToggle={() => setShowPassword((v) => !v)}
-                  extra={<button type="button" className="eco-forgot" onClick={() => go('forgot')}>Forgot password?</button>}
+                  extra={
+                    role === 'admin' ? (
+                      <button type="button" className="eco-forgot" onClick={() => go('forgot')}>
+                        Forgot password?
+                      </button>
+                    ) : null
+                  }
                 />
                 <p className="eco-error" role="alert" aria-live="polite">{error}</p>
                 <button type="submit" className="eco-submit" disabled={loading}>
-                  {loading ? 'Signing in…' : info.button}
+                  {loading ? 'Signing in…' : roleInfo.button}
                 </button>
               </form>
 
@@ -359,64 +424,82 @@ export default function LoginPage() {
             </>
           )}
 
-          {/* ===== Screen 2: Forgot password (email puchna) ===== */}
+          {/* ===== Screen 2: Forgot password (Admin): sirf email ===== */}
           {view === 'forgot' && (
             <>
-              <button type="button" className="eco-back" onClick={() => go('signin')}>
+              <button type="button" className="eco-back" onClick={() => { resetForgotState(); go('signin'); }}>
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0A4228" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6" /></svg>
                 Back to sign in
               </button>
-              <span className="eco-badge">Account recovery</span>
-              <h1 className="eco-title">Forgot password?</h1>
-              <p className="eco-lead">Enter your work email and we will send you a link to reset your password.</p>
+              <span className="eco-badge">Admin account recovery</span>
+              <h1 className="eco-title">Forgot password</h1>
+              <p className="eco-lead">Enter your admin email. We will send a {OTP_LENGTH}-digit verification code to it.</p>
 
-              <form onSubmit={handleForgot} noValidate className="eco-form">
+              <form onSubmit={handleSendOtp} noValidate className="eco-form">
                 <EmailField value={email} onChange={setEmail} />
                 <p className="eco-error" role="alert" aria-live="polite">{error}</p>
                 <button type="submit" className="eco-submit" disabled={loading}>
-                  {loading ? 'Sending…' : 'Send reset link'}
+                  {loading ? 'Sending…' : 'Send OTP'}
                 </button>
               </form>
             </>
           )}
 
-          {/* ===== Screen 3: Check your email ===== */}
-          {view === 'sent' && (
-            <div className="eco-form" role="status" aria-live="polite">
-              <div className="eco-mail-ic">
-                <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#0A4228" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <rect x="3" y="5" width="18" height="14" rx="2" />
-                  <path d="M3 7l9 6 9-6" />
-                </svg>
-              </div>
-              <h1 className="eco-title">Check your email</h1>
-              <p className="eco-lead" style={{ margin: 0 }}>
-                If an account exists for <span className="eco-strong">{email}</span>, we have sent a link to reset your password. The link expires in 30 minutes.
+          {/* ===== Screen 3: OTP verify ===== */}
+          {view === 'otp' && (
+            <>
+              <button type="button" className="eco-back" onClick={() => { resetForgotState(); go('forgot'); }}>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0A4228" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6" /></svg>
+                Change email
+              </button>
+              <span className="eco-badge">Verification</span>
+              <h1 className="eco-title">Enter code</h1>
+              <p className="eco-lead">
+                We sent a {OTP_LENGTH}-digit code to <span className="eco-strong">{email}</span>. It expires in 10 minutes.
               </p>
-              <p className="eco-note">Did not get it? Check your spam folder.</p>
-              <p className="eco-error" role="alert">{error}</p>
-              <div className="eco-actions">
-                {!USE_BACKEND && (
-                  <button type="button" className="eco-submit" onClick={() => { setToken('demo'); go('reset'); }}>
-                    Open reset link (demo)
-                  </button>
-                )}
-                <button type="button" className="eco-ghost" onClick={handleResend} disabled={loading || resendIn > 0}>
-                  {resendIn > 0 ? `Resend link (${resendIn}s)` : 'Resend link'}
+
+              <form onSubmit={handleVerifyOtp} noValidate className="eco-form">
+                <div className="eco-field">
+                  <label htmlFor="otp" className="eco-label">Verification code</label>
+                  <input
+                    id="otp"
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    maxLength={OTP_LENGTH}
+                    placeholder="------"
+                    value={otp}
+                    onChange={(e) => setOtp(e.target.value.replace(/\D/g, '').slice(0, OTP_LENGTH))}
+                    className="eco-input eco-otp"
+                  />
+                </div>
+                <p className="eco-info" role="status" aria-live="polite">{info}</p>
+                <p className="eco-error" role="alert" aria-live="polite">{error}</p>
+                <button type="submit" className="eco-submit" disabled={loading}>
+                  {loading ? 'Verifying…' : 'Verify code'}
                 </button>
-                <button type="button" className="eco-ghost" onClick={() => go('forgot')}>Use a different email</button>
-                <button type="button" className="eco-back" style={{ alignSelf: 'center' }} onClick={() => go('signin')}>Back to sign in</button>
-              </div>
-              {!USE_BACKEND && <p className="eco-note">Demo mode: no real email is sent yet. The demo button above opens the next step.</p>}
-            </div>
+              </form>
+
+              <p className="eco-switch">
+                Did not get the code?{' '}
+                <button
+                  type="button"
+                  className="eco-forgot"
+                  onClick={handleResend}
+                  disabled={cooldown > 0 || loading}
+                >
+                  {cooldown > 0 ? `Resend in ${cooldown}s` : 'Resend code'}
+                </button>
+              </p>
+            </>
           )}
 
           {/* ===== Screen 4: Naya password ===== */}
-          {view === 'reset' && (
+          {view === 'newpass' && (
             <>
-              <span className="eco-badge">Set new password</span>
-              <h1 className="eco-title">Create new password</h1>
-              <p className="eco-lead">Choose a strong password you have not used before.</p>
+              <span className="eco-badge">Email verified</span>
+              <h1 className="eco-title">New password</h1>
+              <p className="eco-lead">Choose a new password for your admin account.</p>
 
               <form onSubmit={handleReset} noValidate className="eco-form">
                 <PasswordField
@@ -467,14 +550,35 @@ export default function LoginPage() {
         @import url('https://fonts.googleapis.com/css2?family=Fraunces:wght@600;700&family=Instrument+Sans:wght@400;500;600;700&display=swap');
 
         html, body { margin: 0; padding: 0; }
-        .eco-page, .eco-page * { box-sizing: border-box; }
+        .eco-page, .eco-page *, .eco-footer, .eco-footer * { box-sizing: border-box; }
 
         .eco-root {
+          position: relative; overflow-x: hidden;
           min-height: 100vh; display: flex; flex-direction: column;
           background: #faf7ee; color: #0b2418;
           font-family: 'Instrument Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
         }
         .eco-page { flex: 1; display: flex; flex-wrap: wrap; align-items: center; }
+
+        /* ---------- Girte hue patte ---------- */
+        .eco-leaves { position: fixed; inset: 0; pointer-events: none; z-index: 0; overflow: hidden; }
+        .eco-leaf { position: absolute; top: 0; left: var(--left); width: var(--size); height: var(--size); border-radius: 0 100% 0 100%;
+          opacity: 0; animation: eco-fall var(--dur) linear var(--delay) infinite; will-change: transform; }
+        .eco-leaf::after { content: ''; position: absolute; top: 50%; left: 8%; width: 84%; height: 1px; background: rgba(255, 255, 255, 0.35); transform: rotate(-45deg); }
+        .eco-tone0 { background: #0a4228; }
+        .eco-tone1 { background: #2f7d4f; }
+        .eco-tone2 { background: #7bb58a; }
+        @keyframes eco-fall {
+          0%   { transform: translate3d(0, -10vh, 0) rotate(0deg); opacity: 0; }
+          10%  { opacity: 0.7; }
+          50%  { transform: translate3d(var(--drift), 50vh, 0) rotate(180deg); }
+          90%  { opacity: 0.7; }
+          100% { transform: translate3d(calc(var(--drift) * -0.5), 110vh, 0) rotate(360deg); opacity: 0; }
+        }
+        @media (prefers-reduced-motion: reduce) { .eco-leaf { animation: none; opacity: 0.4; } }
+
+        /* Header, main aur footer patton ke upar rahen */
+        .eco-header, .eco-page, .eco-footer { position: relative; z-index: 1; }
 
         .eco-header { display: flex; align-items: center; gap: 14px; padding: 14px 28px; border-bottom: 1px solid #e3e0d2; }
         .eco-logo { flex-shrink: 0; display: block; width: 52px; height: 52px; object-fit: contain; border-radius: 12px; }
@@ -555,7 +659,8 @@ export default function LoginPage() {
         }
 
         .eco-forgot { background: none; border: 0; padding: 0; font: inherit; font-size: 14px; font-weight: 700; color: #0a4228; cursor: pointer; }
-        .eco-forgot:hover, .eco-back:hover { text-decoration: underline; }
+        .eco-forgot:hover:not(:disabled), .eco-back:hover { text-decoration: underline; }
+        .eco-forgot:disabled { color: #4d5b52; cursor: not-allowed; text-decoration: none; }
         .eco-forgot:focus-visible, .eco-back:focus-visible, .eco-ghost:focus-visible { outline: 3px solid #b7e33a; outline-offset: 2px; }
         .eco-back { display: inline-flex; align-items: center; gap: 6px; align-self: flex-start; background: none; border: 0; padding: 0; font: inherit; font-size: 14px; font-weight: 700; color: #0a4228; cursor: pointer; }
         .eco-mail-ic { width: 56px; height: 56px; border-radius: 50%; background: #e3ead3; display: flex; align-items: center; justify-content: center; }
@@ -571,6 +676,12 @@ export default function LoginPage() {
         .eco-switch a:hover { text-decoration: underline; }
         .eco-switch a:focus-visible { outline: 3px solid #b7e33a; outline-offset: 2px; border-radius: 4px; }
 
+        /* OTP input: bara, center, spaced digits */
+        .eco-otp { padding: 0 14px; text-align: center; font-size: 24px; font-weight: 700; letter-spacing: 0.5em; text-indent: 0.5em; height: 54px; }
+        .eco-otp::placeholder { color: #b5bdb3; font-weight: 400; }
+        .eco-info { margin: -8px 0 0; font-size: 14px; font-weight: 600; color: #0a4228; }
+        .eco-info:empty { display: none; }
+
         /* Role tabs: Admin / Sweeper / In-Charge */
         .eco-roles { display: flex; gap: 4px; padding: 4px; background: #e3ead3; border-radius: 999px; }
         .eco-role {
@@ -581,8 +692,74 @@ export default function LoginPage() {
         .eco-role:hover { color: #0a4228; }
         .eco-role-on, .eco-role-on:hover { background: #0a4228; color: #fff; }
         .eco-role:focus-visible { outline: 3px solid #b7e33a; outline-offset: 2px; }
+
+        /* ---------- Footer ---------- */
+        .eco-footer { color: rgba(255, 255, 255, 0.8); background: #0b2418; }
+        .eco-footer-inner { width: 100%; max-width: 1160px; margin: 0 auto; padding: 56px 24px 36px; display: grid; grid-template-columns: 1.6fr 1fr 1fr 1fr; gap: 36px; }
+        .eco-footer-logo-row { display: flex; align-items: center; gap: 12px; }
+        .eco-footer-logo { width: 48px; height: 48px; flex-shrink: 0; object-fit: cover; border-radius: 50%; background: #fff; box-shadow: 0 2px 8px rgba(10, 66, 40, 0.2); }
+        .eco-footer-brand-name { font-size: 19px; font-weight: 800; color: #fff; }
+        .eco-footer-brand p { max-width: 320px; margin: 16px 0 0; font-size: 14px; line-height: 1.7; }
+        .eco-footer-col h4 { margin: 0 0 16px; font-size: 14px; letter-spacing: 0.08em; text-transform: uppercase; color: #7bb58a; }
+        .eco-footer-col ul { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 10px; }
+        .eco-footer-col a, .eco-footer-col span { font-size: 14px; color: rgba(255, 255, 255, 0.75); text-decoration: none; transition: color 0.2s ease; }
+        .eco-footer-col a:hover { color: #fff; }
+        .eco-footer-col a:focus-visible { outline: 3px solid #b7e33a; outline-offset: 2px; }
+        .eco-footer-bottom { width: 100%; max-width: 1160px; margin: 0 auto; padding: 20px 24px; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; font-size: 13px; color: rgba(255, 255, 255, 0.6); border-top: 1px solid rgba(255, 255, 255, 0.12); }
+        @media (max-width: 860px) {
+          .eco-footer-inner { grid-template-columns: 1fr 1fr; }
+          .eco-footer-brand { grid-column: 1 / -1; }
+        }
+        @media (max-width: 520px) {
+          .eco-footer-inner { grid-template-columns: 1fr; }
+        }
       `}</style>
     </main>
+
+      {/* ---------- Footer (home page jaisa) ---------- */}
+      <footer className="eco-footer">
+        <div className="eco-footer-inner">
+          <div className="eco-footer-brand">
+            <div className="eco-footer-logo-row">
+              <img className="eco-footer-logo" src="/logo.png" width="48" height="48" alt="EcoSustain Campus logo" />
+              <span className="eco-footer-brand-name">AI-Driven EcoSustain Campus</span>
+            </div>
+            <p>An AI-driven platform for organised, traceable and sustainable campus waste management.</p>
+          </div>
+
+          <div className="eco-footer-col">
+            <h4>Explore</h4>
+            <ul>
+              {FOOTER_EXPLORE.map((l) => (
+                <li key={l.label}><Link href={l.href}>{l.label}</Link></li>
+              ))}
+            </ul>
+          </div>
+
+          <div className="eco-footer-col">
+            <h4>Access</h4>
+            <ul>
+              {FOOTER_ACCESS.map((l) => (
+                <li key={l.label}><Link href={l.href}>{l.label}</Link></li>
+              ))}
+            </ul>
+          </div>
+
+          <div className="eco-footer-col">
+            <h4>Built With</h4>
+            <ul>
+              {FOOTER_TECH.map((t) => (
+                <li key={t}><span>{t}</span></li>
+              ))}
+            </ul>
+          </div>
+        </div>
+
+        <div className="eco-footer-bottom">
+          <span>© {new Date().getFullYear()} EcoSustain Campus. All rights reserved.</span>
+          <span>Smart · Traceable · Sustainable</span>
+        </div>
+      </footer>
     </div>
   );
 }

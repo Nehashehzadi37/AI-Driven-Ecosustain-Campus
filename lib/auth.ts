@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { createClient } from './supabase/server';
-import { supabaseAdmin } from './supabase/admin';
+import { createAdminClient } from './supabase/admin';
 
 export type Role = 'admin' | 'sweeper' | 'incharge';
 export type Profile = { id: string; full_name: string; email: string; role: Role; active: boolean };
